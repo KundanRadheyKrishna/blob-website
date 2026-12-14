@@ -67,6 +67,7 @@ Desktop.ini
 .vscode/*
 !.vscode/extensions.json
 .idea/
+temp_chunks/
 
 # ==============================
 # Temporary Files

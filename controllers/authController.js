@@ -12,7 +12,16 @@ const registerUser = async (req, res) => {
     try {
         const { username, email, password } = req.body;
 
-        if (!username?.trim() || !email?.trim() || !password) return res.status(400).send("All fields are required");
+        if (
+            typeof username !== 'string' ||
+            typeof email !== 'string' ||
+            typeof password !== 'string' ||
+            !username.trim() ||
+            !email.trim() ||
+            !password
+        ) {
+            return res.status(400).send("All fields are required");
+        }
         const normalizedEmail = email.trim().toLowerCase();
 
         const existingUser = await userModel.findOne({
@@ -81,9 +90,9 @@ const loginUser = async (req, res) => {
 
         const user = await userModel.findOne({
             email: email.trim().toLowerCase()
-        });
+        }).select('+password');
 
-        if (!user) {
+        if (!user || typeof user.password !== 'string' || !user.password) {
             return res.status(401).json({
                 success: false,
                 message: 'Invalid email or password'
