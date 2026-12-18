@@ -15,6 +15,14 @@ const userSchema = new mongoose.Schema({
         required: true,
         select: false
     },
+    profileImage: {
+        type: String,
+        default: ""
+    },
+    profileImagePublicId: {
+        type: String,
+        default: ""
+    },
     post: [
         {
             type: mongoose.Schema.Types.ObjectId,

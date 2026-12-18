@@ -1,12 +1,12 @@
 const cloudinary = require('../config/cloudinary');
 
-function uploadStreamOnce(buffer) {
+function uploadStreamOnce(buffer, folder = 'mini-project/posts') {
     return new Promise((resolve, reject) => {
         cloudinary.uploader.upload_stream(
             {
-                folder: 'mini-project/posts',
+                folder,
                 resource_type: 'image',
-                timeout: 120000
+                timeout: 25000
             },
             (error, result) => {
                 if (error) {
@@ -28,24 +28,38 @@ function isTransientUploadError(error) {
     );
 }
 
-async function uploadToCloudinary(buffer) {
+async function uploadToCloudinary(buffer, folder = 'mini-project/posts') {
     try {
-        return await uploadStreamOnce(buffer);
+        return await uploadStreamOnce(buffer, folder);
     } catch (error) {
         if (!isTransientUploadError(error)) {
             throw error;
         }
         await new Promise((resolve) => setTimeout(resolve, 1500));
-        return uploadStreamOnce(buffer);
+        return uploadStreamOnce(buffer, folder);
     }
 }
 
 async function destroyCloudinaryImage(publicId) {
-    if (!publicId) return;
+    if (!publicId || typeof publicId !== 'string') return null;
+
+    const cleanId = publicId.trim().replace(/\.[a-z0-9]+$/i, '');
+    if (!cleanId.startsWith('mini-project/posts/') && !cleanId.startsWith('mini-project/avatars/')) {
+        return null;
+    }
+
     try {
-        await cloudinary.uploader.destroy(publicId);
+        const result = await cloudinary.uploader.destroy(cleanId, {
+            resource_type: 'image',
+            invalidate: true
+        });
+        if (result && result.result !== 'ok' && result.result !== 'not found') {
+            console.warn('Unexpected Cloudinary destroy response:', { publicId: cleanId, result });
+        }
+        return result;
     } catch (cleanupError) {
         console.error('Image cleanup error:', cleanupError);
+        return null;
     }
 }
 

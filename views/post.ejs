@@ -181,18 +181,21 @@
                 </h1>
 
                 <!-- Inline Error Alert Banner -->
-                <div id="form-error-banner" class="hidden mb-5 items-center justify-between gap-3 p-3.5 rounded-xl bg-[#800020]/20 border border-[#9f1239] text-rose-300 text-sm">
+                <div id="form-error-banner" class="hidden mb-5 items-center justify-between gap-3 p-3.5 rounded-xl bg-[#0a0a0a] border border-[#9f1239] text-rose-300 text-sm">
                     <div class="flex items-center gap-2.5">
                         <svg class="w-5 h-5 shrink-0 text-rose-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"></path>
                         </svg>
                         <span id="form-error-text"></span>
                     </div>
-                    <button type="button" id="close-error-banner" class="text-rose-400 hover:text-white p-1 rounded-md transition-colors cursor-pointer" title="Dismiss error">
-                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path>
-                        </svg>
-                    </button>
+                    <div class="flex items-center gap-2 shrink-0">
+                        <span id="form-error-badge" class="hidden px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[#800020]/30 border border-[#9f1239] text-rose-200"></span>
+                        <button type="button" id="close-error-banner" class="text-rose-400 hover:text-white p-1 rounded-md transition-colors cursor-pointer" title="Dismiss error">
+                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path>
+                            </svg>
+                        </button>
+                    </div>
                 </div>
 
                 <!-- Content Area -->
@@ -203,9 +206,9 @@
 
                 <!-- Attachment Area -->
                 <div class="mb-6">
-                    <label class="block text-xs font-semibold uppercase tracking-wider text-neutral-400 mb-2">
+                    <p class="block text-xs font-semibold uppercase tracking-wider text-neutral-400 mb-2">
                         Attachment (Optional)
-                    </label>
+                    </p>
 
                     <div class="flex flex-wrap items-center gap-3">
                         <label id="dropzone" for="image"
@@ -306,21 +309,38 @@
             const publicIdInput = document.getElementById('publicId');
             const formErrorBanner = document.getElementById('form-error-banner');
             const formErrorText = document.getElementById('form-error-text');
+            const formErrorBadge = document.getElementById('form-error-badge');
             const closeErrorBanner = document.getElementById('close-error-banner');
 
             let uploadPromise = null;
             let previewUrl = null;
+            let isPostPublished = false;
+            let submissionCancelled = false;
             let isSubmitting = false;
+            let postSubmitAbortController = null;
             let uploadAbortController = null;
+            let uploadedPublicId = null;
             let currentUploadId = null;
             const abortedUploadIds = new Set();
             let unloadCleanupSent = false;
             let captionInterval = null;
             let isAutoCaptioning = false;
             let captionRequestId = 0;
+            let captionState = 'idle';
+            let captionErrorDetail = '';
+            let activeCaptionPromise = null;
 
-            function showFormError(message) {
+            function showFormError(message, detail = '') {
                 if (formErrorText) formErrorText.textContent = message;
+                if (formErrorBadge) {
+                    if (detail) {
+                        formErrorBadge.textContent = detail;
+                        formErrorBadge.classList.remove('hidden');
+                    } else {
+                        formErrorBadge.textContent = '';
+                        formErrorBadge.classList.add('hidden');
+                    }
+                }
                 if (formErrorBanner) {
                     formErrorBanner.classList.remove('hidden');
                     formErrorBanner.classList.add('flex');
@@ -328,6 +348,10 @@
             }
 
             function hideFormError() {
+                if (formErrorBadge) {
+                    formErrorBadge.textContent = '';
+                    formErrorBadge.classList.add('hidden');
+                }
                 if (formErrorBanner) {
                     formErrorBanner.classList.add('hidden');
                     formErrorBanner.classList.remove('flex');
@@ -388,6 +412,16 @@
                 isAutoCaptioning = false;
             }
 
+            if (contentTextarea) {
+                contentTextarea.addEventListener('input', () => {
+                    if (!contentTextarea.readOnly) {
+                        captionState = 'idle';
+                        captionErrorDetail = '';
+                        hideFormError();
+                    }
+                });
+            }
+
             if (autoCaptionToggle) {
                 autoCaptionToggle.addEventListener('change', async () => {
                     if (!autoCaptionToggle.checked) {
@@ -395,34 +429,70 @@
                         // and ignore any late-arriving caption from an in-flight upload
                         captionRequestId++;
                         stopAutoCaptioning(true);
+                        captionState = 'idle';
+                        captionErrorDetail = '';
+                        activeCaptionPromise = null;
+                        hideFormError();
                     } else {
                         // Toggled ON: if image already selected and textarea is empty, request caption
                         if (imageUrlInput && imageUrlInput.value && contentTextarea && !contentTextarea.value.trim()) {
                             const currentReqId = ++captionRequestId;
+                            captionState = 'generating';
+                            captionErrorDetail = '';
+                            hideFormError();
                             startAutoCaptionAnimation();
-                            try {
-                                const res = await fetch('/api/generate-caption', {
-                                    method: 'POST',
-                                    headers: { 'Content-Type': 'application/json' },
-                                    body: JSON.stringify({ imageUrl: imageUrlInput.value })
-                                });
-                                const data = await res.json().catch(() => ({}));
-                                // Ignore if user toggled OFF in the meantime or newer request started
-                                if (currentReqId !== captionRequestId || !autoCaptionToggle.checked) {
-                                    return;
+
+                            const runCaptionRequest = async () => {
+                                const captionController = new AbortController();
+                                const captionTimeoutId = setTimeout(() => {
+                                    captionController.abort();
+                                }, 25000);
+                                try {
+                                    const res = await fetch('/api/generate-caption', {
+                                        method: 'POST',
+                                        headers: { 'Content-Type': 'application/json' },
+                                        body: JSON.stringify({ imageUrl: imageUrlInput.value }),
+                                        signal: captionController.signal
+                                    });
+                                    const data = await res.json().catch(() => ({}));
+                                    // Ignore if user toggled OFF in the meantime or newer request started
+                                    if (currentReqId !== captionRequestId || !autoCaptionToggle.checked) {
+                                        return;
+                                    }
+                                    const shouldPopulate = contentTextarea && (contentTextarea.value.startsWith('Auto-caption is in progress') || !contentTextarea.value.trim());
+                                    stopAutoCaptioning(false);
+                                    if (!res.ok || data.success === false) {
+                                        if (shouldPopulate) contentTextarea.value = '';
+                                        captionState = 'error';
+                                        captionErrorDetail = data.detail || 'Generation failed';
+                                        showFormError(data.message || 'Caption failed', captionErrorDetail);
+                                    } else if (data && data.caption && shouldPopulate) {
+                                        contentTextarea.value = data.caption;
+                                        captionState = 'success';
+                                        captionErrorDetail = '';
+                                    } else {
+                                        if (shouldPopulate) contentTextarea.value = '';
+                                        captionState = 'error';
+                                        captionErrorDetail = 'Generation failed';
+                                        showFormError('Caption failed', captionErrorDetail);
+                                    }
+                                } catch (err) {
+                                    if (currentReqId === captionRequestId) {
+                                        stopAutoCaptioning(true);
+                                        captionState = 'error';
+                                        captionErrorDetail = 'Generation failed';
+                                        showFormError('Caption failed', captionErrorDetail);
+                                    }
+                                } finally {
+                                    clearTimeout(captionTimeoutId);
+                                    if (currentReqId === captionRequestId) {
+                                        activeCaptionPromise = null;
+                                    }
                                 }
-                                const shouldPopulate = contentTextarea && (contentTextarea.value.startsWith('Auto-caption is in progress') || !contentTextarea.value.trim());
-                                stopAutoCaptioning(false);
-                                if (data && data.caption && shouldPopulate) {
-                                    contentTextarea.value = data.caption;
-                                } else if (shouldPopulate) {
-                                    contentTextarea.value = '';
-                                }
-                            } catch (err) {
-                                if (currentReqId === captionRequestId) {
-                                    stopAutoCaptioning(true);
-                                }
-                            }
+                            };
+
+                            activeCaptionPromise = runCaptionRequest();
+                            await activeCaptionPromise;
                         }
                     }
                 });
@@ -461,10 +531,15 @@
                 }
                 uploadPromise = null;
 
-                const currentPublicId = publicIdInput ? publicIdInput.value : null;
+                captionState = 'idle';
+                captionErrorDetail = '';
+                activeCaptionPromise = null;
+
+                const currentPublicId = uploadedPublicId || (publicIdInput ? publicIdInput.value : null);
                 if (currentPublicId) {
                     deleteImageOnServer(currentPublicId, false);
                 }
+                uploadedPublicId = null;
                 unloadCleanupSent = false;
 
                 if (imageUrlInput) imageUrlInput.value = '';
@@ -543,10 +618,11 @@
                         uploadAbortController.abort();
                         uploadAbortController = null;
                     }
-                    const previousPublicId = publicIdInput ? publicIdInput.value : null;
+                    const previousPublicId = uploadedPublicId || (publicIdInput ? publicIdInput.value : null);
                     if (previousPublicId) {
                         deleteImageOnServer(previousPublicId, false);
                     }
+                    uploadedPublicId = null;
                     unloadCleanupSent = false;
                     if (imageUrlInput) imageUrlInput.value = '';
                     if (publicIdInput) publicIdInput.value = '';
@@ -577,7 +653,12 @@
                     const isAutoCaptionOn = autoCaptionToggle ? autoCaptionToggle.checked : false;
 
                     if (isAutoCaptionOn && contentTextarea && !contentTextarea.value.trim()) {
+                        captionState = 'generating';
+                        captionErrorDetail = '';
                         startAutoCaptionAnimation();
+                    } else {
+                        captionState = 'idle';
+                        captionErrorDetail = '';
                     }
 
                     // 2. Background 1 MB Chunked / Parallel Upload (3 workers) + Merge
@@ -591,6 +672,32 @@
 
                     const abortController = new AbortController();
                     uploadAbortController = abortController;
+                    let uploadTimedOut = false;
+
+                    const createLinkedTimeoutSignal = (parentSignal, timeoutMs) => {
+                        const controller = new AbortController();
+                        const onParentAbort = () => controller.abort();
+                        if (parentSignal) {
+                            if (parentSignal.aborted) {
+                                controller.abort();
+                            } else {
+                                parentSignal.addEventListener('abort', onParentAbort, { once: true });
+                            }
+                        }
+                        const timeoutId = setTimeout(() => {
+                            uploadTimedOut = true;
+                            controller.abort();
+                        }, timeoutMs);
+                        return {
+                            signal: controller.signal,
+                            cleanup: () => {
+                                clearTimeout(timeoutId);
+                                if (parentSignal) {
+                                    parentSignal.removeEventListener('abort', onParentAbort);
+                                }
+                            }
+                        };
+                    };
 
                     const uploadChunksAndMerge = async () => {
                         let nextChunkIndex = 0;
@@ -610,11 +717,17 @@
                                 chunkForm.append('chunkIndex', String(chunkIndex));
                                 chunkForm.append('chunk', chunkBlob, `chunk_${chunkIndex}`);
 
-                                const response = await fetch('/api/upload-chunk', {
-                                    method: 'POST',
-                                    body: chunkForm,
-                                    signal: abortController.signal
-                                });
+                                const chunkTimeout = createLinkedTimeoutSignal(abortController.signal, 20000);
+                                let response;
+                                try {
+                                    response = await fetch('/api/upload-chunk', {
+                                        method: 'POST',
+                                        body: chunkForm,
+                                        signal: chunkTimeout.signal
+                                    });
+                                } finally {
+                                    chunkTimeout.cleanup();
+                                }
 
                                 if (!response.ok) {
                                     const errData = await response.json().catch(() => ({}));
@@ -627,22 +740,28 @@
                         try {
                             await Promise.all(Array.from({ length: workerCount }, () => worker()));
                         } catch (err) {
-                            if (err.name !== 'AbortError') {
+                            if (err.name !== 'AbortError' || uploadTimedOut) {
                                 abortController.abort();
                             }
                             throw err;
                         }
 
-                        const mergeResponse = await fetch('/api/merge-chunks', {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({
-                                uploadId,
-                                totalChunks,
-                                autoCaption: isAutoCaptionOn ? 'true' : 'false'
-                            }),
-                            signal: abortController.signal
-                        });
+                        const mergeTimeout = createLinkedTimeoutSignal(abortController.signal, 35000);
+                        let mergeResponse;
+                        try {
+                            mergeResponse = await fetch('/api/merge-chunks', {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({
+                                    uploadId,
+                                    totalChunks,
+                                    autoCaption: isAutoCaptionOn ? 'true' : 'false'
+                                }),
+                                signal: mergeTimeout.signal
+                            });
+                        } finally {
+                            mergeTimeout.cleanup();
+                        }
 
                         if (!mergeResponse.ok) {
                             const errData = await mergeResponse.json().catch(() => ({}));
@@ -652,7 +771,7 @@
                         return mergeResponse.json();
                     };
 
-                    uploadPromise = uploadChunksAndMerge()
+                    const currentUploadPromise = uploadChunksAndMerge()
                     .then((data) => {
                         if (abortedUploadIds.has(uploadId)) {
                             abortedUploadIds.delete(uploadId);
@@ -663,6 +782,7 @@
                         }
 
                         if (data && data.imageUrl && data.publicId) {
+                            uploadedPublicId = data.publicId;
                             if (imageUrlInput) imageUrlInput.value = data.imageUrl;
                             if (publicIdInput) publicIdInput.value = data.publicId;
                             unloadCleanupSent = false;
@@ -673,10 +793,20 @@
                             if (isAutoCaptioning) {
                                 const isStillProgressText = contentTextarea && (contentTextarea.value.startsWith('Auto-caption is in progress') || !contentTextarea.value.trim());
                                 stopAutoCaptioning(false);
-                                if (data && data.caption && isStillProgressText) {
+                                if (data && data.captionError) {
+                                    if (isStillProgressText) {
+                                        contentTextarea.value = '';
+                                    }
+                                    captionState = 'error';
+                                    captionErrorDetail = data.captionError.detail || 'Generation failed';
+                                    showFormError(data.captionError.message || 'Caption failed', captionErrorDetail);
+                                } else if (data && data.caption && isStillProgressText) {
                                     contentTextarea.value = data.caption;
+                                    captionState = 'success';
+                                    captionErrorDetail = '';
                                 } else if (isStillProgressText) {
                                     contentTextarea.value = '';
+                                    captionState = 'idle';
                                 }
                             }
                         } else {
@@ -690,11 +820,19 @@
                     })
                     .catch((error) => {
                         abortedUploadIds.delete(uploadId);
+                        if (uploadTimedOut) {
+                            clearSelectedImage();
+                            showFormError('Upload timed out — check your connection and try again');
+                            const timeoutErr = new Error('Upload timed out — check your connection and try again');
+                            timeoutErr.code = 'UPLOAD_TIMEOUT';
+                            throw timeoutErr;
+                        }
                         if (error.name === 'AbortError') {
                             return null;
                         }
                         if (currentReqId === captionRequestId) {
                             stopAutoCaptioning(true);
+                            captionState = 'idle';
                         }
                         enableDropzone();
                         showFormError('Image upload failed: ' + (error.message || 'Please try selecting the image again.'));
@@ -705,62 +843,100 @@
                         if (currentUploadId === uploadId) {
                             currentUploadId = null;
                         }
+                        if (activeCaptionPromise === currentUploadPromise) {
+                            activeCaptionPromise = null;
+                        }
                         uploadPromise = null;
                         uploadAbortController = null;
                     });
+
+                    uploadPromise = currentUploadPromise;
+                    if (captionState === 'generating') {
+                        activeCaptionPromise = currentUploadPromise;
+                    }
                 });
             }
 
             // Cleanup on Cancel / Back navigation
+            function handleCancelNavigation() {
+                submissionCancelled = true;
+                isSubmitting = false;
+                if (postSubmitAbortController) {
+                    postSubmitAbortController.abort();
+                    postSubmitAbortController = null;
+                }
+                if (uploadAbortController) {
+                    uploadAbortController.abort();
+                    uploadAbortController = null;
+                }
+                resetPublishBtn();
+                const id = uploadedPublicId || (publicIdInput ? publicIdInput.value : null);
+                clearSelectedImage();
+                if (id) {
+                    unloadCleanupSent = true;
+                }
+            }
+
             if (cancelBtn) {
-                cancelBtn.addEventListener('click', () => {
-                    captionRequestId++;
-                    stopAutoCaptioning(true);
-                    const id = publicIdInput ? publicIdInput.value : null;
-                    if (id) {
-                        deleteImageOnServer(id, true);
-                        publicIdInput.value = '';
-                    }
-                });
+                cancelBtn.addEventListener('click', handleCancelNavigation);
             }
 
             if (backLink) {
-                backLink.addEventListener('click', () => {
-                    captionRequestId++;
-                    stopAutoCaptioning(true);
-                    const id = publicIdInput ? publicIdInput.value : null;
-                    if (id) {
-                        deleteImageOnServer(id, true);
-                        publicIdInput.value = '';
-                    }
-                });
+                backLink.addEventListener('click', handleCancelNavigation);
             }
 
             function sendUnloadCleanupOnce() {
-                const id = publicIdInput ? publicIdInput.value : null;
-                if (!isSubmitting && id && !unloadCleanupSent) {
+                if (isPostPublished) return;
+                submissionCancelled = true;
+                isSubmitting = false;
+                if (currentUploadId) {
+                    abortedUploadIds.add(currentUploadId);
+                }
+                postSubmitAbortController?.abort();
+                uploadAbortController?.abort();
+                const id = uploadedPublicId || (publicIdInput ? publicIdInput.value : null);
+                if (id && !unloadCleanupSent) {
                     unloadCleanupSent = true;
-                    deleteImageOnServer(id, true);
+                    if (navigator.sendBeacon) {
+                        navigator.sendBeacon(
+                            '/api/delete-image',
+                            new Blob([JSON.stringify({ publicId: id })], { type: 'application/json' })
+                        );
+                    } else {
+                        deleteImageOnServer(id, false);
+                    }
                 }
             }
 
             window.addEventListener('pagehide', sendUnloadCleanupOnce);
             window.addEventListener('beforeunload', sendUnloadCleanupOnce);
+            window.addEventListener('pageshow', () => {
+                if (!isPostPublished) {
+                    isSubmitting = false;
+                    submissionCancelled = false;
+                    postSubmitAbortController = null;
+                    resetPublishBtn();
+                }
+            });
 
             function resetPublishBtn() {
+                isSubmitting = false;
                 if (publishBtn) {
                     publishBtn.disabled = false;
                 }
                 if (publishBtnText) {
                     publishBtnText.innerHTML = '<span>Publish Post &rarr;</span>';
                 }
-                isSubmitting = false;
             }
 
             // Form Submit: Await uploadPromise, validate client-side, submit via fetch to avoid raw 400/500 screens
             if (postForm) {
                 postForm.addEventListener('submit', async (e) => {
                     e.preventDefault();
+                    if (isSubmitting) return;
+
+                    submissionCancelled = false;
+                    isSubmitting = true;
                     hideFormError();
 
                     // Immediately disable the button and show "Publishing..." loading animation
@@ -782,10 +958,31 @@
                         try {
                             await uploadPromise;
                         } catch (error) {
-                            showFormError('Image upload failed: ' + (error.message || 'Please try selecting the image again.'));
+                            if (submissionCancelled) return;
+                            if (error && error.code === 'UPLOAD_TIMEOUT') {
+                                showFormError('Upload timed out — check your connection and try again');
+                            } else {
+                                showFormError('Image upload failed: ' + (error.message || 'Please try selecting the image again.'));
+                            }
                             resetPublishBtn();
                             return;
                         }
+                    }
+
+                    if (submissionCancelled) return;
+
+                    if (captionState === 'generating' && activeCaptionPromise) {
+                        try {
+                            await activeCaptionPromise;
+                        } catch (_) {}
+                    }
+
+                    if (submissionCancelled) return;
+
+                    if (captionState === 'error') {
+                        resetPublishBtn();
+                        showFormError('Caption failed', captionErrorDetail || 'Generation failed');
+                        return;
                     }
 
                     if (contentTextarea && contentTextarea.value.startsWith('Auto-caption is in progress')) {
@@ -807,8 +1004,18 @@
                         return;
                     }
 
+                    if (submissionCancelled) return;
+
                     const imageUrl = imageUrlInput ? imageUrlInput.value : null;
-                    const publicId = publicIdInput ? publicIdInput.value : null;
+                    const publicId = uploadedPublicId || (publicIdInput ? publicIdInput.value : null);
+                    const autoCaption = autoCaptionToggle && autoCaptionToggle.checked ? 'true' : 'false';
+
+                    postSubmitAbortController = new AbortController();
+                    let timedOut = false;
+                    const submitTimeoutId = setTimeout(() => {
+                        timedOut = true;
+                        postSubmitAbortController?.abort();
+                    }, 25000);
 
                     try {
                         const response = await fetch('/posts', {
@@ -817,7 +1024,8 @@
                                 'Content-Type': 'application/json',
                                 'Accept': 'application/json'
                             },
-                            body: JSON.stringify({ content, imageUrl, publicId })
+                            body: JSON.stringify({ content, imageUrl, publicId, autoCaption }),
+                            signal: postSubmitAbortController.signal
                         });
 
                         const data = await response.json().catch(() => ({}));
@@ -828,12 +1036,28 @@
                             return;
                         }
 
-                        isSubmitting = true;
+                        isPostPublished = true;
+                        isSubmitting = false;
                         window.location.href = data.redirectUrl || '/';
                     } catch (err) {
+                        if (submissionCancelled) {
+                            return;
+                        }
                         console.error('Post submit error:', err);
-                        showFormError('Network error while creating post. Please try again.');
                         resetPublishBtn();
+                        const isNetworkOrTimeout = timedOut ||
+                            !navigator.onLine ||
+                            err instanceof TypeError ||
+                            (err && typeof err.message === 'string' && /failed to fetch|network/i.test(err.message)) ||
+                            (err && err.name === 'AbortError');
+                        if (isNetworkOrTimeout) {
+                            showFormError('Network slow or disconnected — post cancelled');
+                        } else {
+                            showFormError('Network error while creating post. Please try again.');
+                        }
+                    } finally {
+                        clearTimeout(submitTimeoutId);
+                        postSubmitAbortController = null;
                     }
                 });
             }

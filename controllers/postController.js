@@ -5,6 +5,7 @@ const sharp = require('sharp');
 const { GoogleGenAI } = require('@google/genai');
 const PostModel = require('../models/post');
 const UserModel = require('../models/user');
+const PendingUploadModel = require('../models/PendingUpload');
 const { uploadToCloudinary, destroyCloudinaryImage } = require('../services/cloudinaryService');
 
 let cachedFileTypeFromBuffer = null;
@@ -17,6 +18,15 @@ async function detectFileType(buffer) {
 
 const ai = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
 
+function isQuotaOrTokenError(err) {
+    if (!err) return false;
+    if (err.status === 429 || err.statusCode === 429) return true;
+    const msg = [err.message, err.statusText, typeof err === 'string' ? err : '']
+        .filter(Boolean)
+        .join(' ');
+    return /quota|resource_exhausted|token|rate.?limit/i.test(msg);
+}
+
 const generateCaptionWithFallback = async (imageBuffer) => {
     const models = ['gemini-3.8-flash', 'gemini-3.5-flash-lite'];
     const prompt = 'Generate 1 short, catchy social media caption (max 15-20 words, plain text, no hashtag spam).';
@@ -25,6 +35,7 @@ const generateCaptionWithFallback = async (imageBuffer) => {
         mimeType: 'image/webp'
     };
 
+    let lastError = null;
     for (const model of models) {
         try {
             const config = {
@@ -35,36 +46,74 @@ const generateCaptionWithFallback = async (imageBuffer) => {
                     thinkingBudget: 0
                 };
             }
-            const response = await ai.models.generateContent({
-                model,
-                contents: [
-                    { inlineData },
-                    prompt
-                ],
-                config
+            let timeoutId;
+            const timeoutPromise = new Promise((_, reject) => {
+                timeoutId = setTimeout(() => {
+                    const timeoutErr = new Error(`Gemini request timed out for ${model}`);
+                    timeoutErr.status = 504;
+                    timeoutErr.code = 'CAPTION_TIMEOUT';
+                    reject(timeoutErr);
+                }, 12000);
+            });
+            const response = await Promise.race([
+                ai.models.generateContent({
+                    model,
+                    contents: [
+                        { inlineData },
+                        prompt
+                    ],
+                    config
+                }),
+                timeoutPromise
+            ]).finally(() => {
+                clearTimeout(timeoutId);
             });
             const text = response?.text?.trim();
             if (text) {
                 return text;
             }
         } catch (err) {
+            lastError = err;
             console.warn(`Gemini model ${model} failed, attempting next fallback:`, err.message || err);
         }
     }
-    return "f";
+    throw lastError || new Error('Caption generation failed');
 };
 
 const getFeed = async (req, res) => {
     try {
-        const posts = await PostModel.find()
+        const currentUserId = req.id ? String(req.id) : null;
+        const isValidUserId = Boolean(req.id && mongoose.Types.ObjectId.isValid(req.id));
+        const myPostsPromise = isValidUserId
+            ? PostModel.find({ username: req.id })
+                .sort({ date: -1 })
+                .populate('username', 'username')
+                .lean()
+            : Promise.resolve([]);
+
+        const allPostsPromise = PostModel.find()
             .sort({ date: -1 })
             .populate('username', 'username')
             .limit(50)
             .lean();
 
+        const currentUserPromise = isValidUserId
+            ? UserModel.findById(req.id).select('username email profileImage').lean()
+            : Promise.resolve(null);
+
+        const [myPosts, allPosts, currentUser] = await Promise.all([
+            myPostsPromise,
+            allPostsPromise,
+            currentUserPromise
+        ]);
+        const activeView = req.query.view === 'my-posts' ? 'my-posts' : 'universe';
+
         res.render('home', {
-            posts,
-            currentUserId: req.id ? String(req.id) : null
+            myPosts,
+            allPosts,
+            currentUserId,
+            currentUser,
+            activeView
         });
 
     } catch (error) {
@@ -73,7 +122,26 @@ const getFeed = async (req, res) => {
     }
 };
 
-const getCreatePostPage = (req, res) => {
+const getCreatePostPage = async (req, res) => {
+    try {
+        if (req.id) {
+            const leftovers = await PendingUploadModel.find({ userId: req.id }).lean();
+            if (leftovers.length > 0) {
+                await Promise.all(
+                    leftovers.map(async (item) => {
+                        const isReferenced = await PostModel.exists({ publicId: item.publicId });
+                        if (!isReferenced) {
+                            await destroyCloudinaryImage(item.publicId);
+                        }
+                        untrackPendingUpload(req.id, item.publicId);
+                    })
+                );
+                await PendingUploadModel.deleteMany({ userId: req.id });
+            }
+        }
+    } catch (err) {
+        console.error('PendingUpload cleanup error on GET /post:', err);
+    }
     res.render('post');
 };
 
@@ -271,6 +339,7 @@ const mergeAndUploadImage = async (req, res) => {
 
         let uploadResult;
         let caption = "";
+        let captionError = null;
 
         if (shouldAutoCaption) {
             const geminiBufferPromise = sharp(mergedBuffer)
@@ -283,6 +352,12 @@ const mergeAndUploadImage = async (req, res) => {
                 uploadToCloudinary(compressedBuffer),
                 geminiBufferPromise.then(buf => generateCaptionWithFallback(buf)).catch(err => {
                     console.error('Gemini auto-caption error in mergeAndUploadImage:', err);
+                    const isTokenOut = isQuotaOrTokenError(err);
+                    captionError = {
+                        status: isTokenOut ? 429 : 502,
+                        message: 'Caption failed',
+                        detail: isTokenOut ? 'There is no token' : 'Generation failed'
+                    };
                     return "";
                 })
             ]);
@@ -293,12 +368,21 @@ const mergeAndUploadImage = async (req, res) => {
             uploadResult = await uploadToCloudinary(compressedBuffer);
         }
 
+        if (req.aborted || res.destroyed) {
+            if (uploadResult && uploadResult.public_id) {
+                await destroyCloudinaryImage(uploadResult.public_id);
+            }
+            return;
+        }
+
         trackPendingUpload(req.id, uploadResult.public_id);
+        await PendingUploadModel.create({ userId: req.id, publicId: uploadResult.public_id });
 
         return res.status(200).json({
             imageUrl: uploadResult.secure_url || uploadResult.url,
             publicId: uploadResult.public_id,
-            caption
+            caption,
+            ...(captionError ? { captionError } : {})
         });
     } catch (error) {
         if (chunkDir) {
@@ -325,6 +409,7 @@ const uploadImage = async (req, res) => {
 
         let uploadResult;
         let caption = "";
+        let captionError = null;
 
         if (shouldAutoCaption) {
             const geminiBufferPromise = sharp(req.file.buffer)
@@ -337,6 +422,12 @@ const uploadImage = async (req, res) => {
                 uploadToCloudinary(compressedBuffer),
                 geminiBufferPromise.then(buf => generateCaptionWithFallback(buf)).catch(err => {
                     console.error('Gemini auto-caption error in uploadImage:', err);
+                    const isTokenOut = isQuotaOrTokenError(err);
+                    captionError = {
+                        status: isTokenOut ? 429 : 502,
+                        message: 'Caption failed',
+                        detail: isTokenOut ? 'There is no token' : 'Generation failed'
+                    };
                     return "";
                 })
             ]);
@@ -347,12 +438,21 @@ const uploadImage = async (req, res) => {
             uploadResult = await uploadToCloudinary(compressedBuffer);
         }
 
+        if (req.aborted || res.destroyed) {
+            if (uploadResult && uploadResult.public_id) {
+                await destroyCloudinaryImage(uploadResult.public_id);
+            }
+            return;
+        }
+
         trackPendingUpload(req.id, uploadResult.public_id);
+        await PendingUploadModel.create({ userId: req.id, publicId: uploadResult.public_id });
 
         return res.status(200).json({
             imageUrl: uploadResult.secure_url || uploadResult.url,
             publicId: uploadResult.public_id,
-            caption
+            caption,
+            ...(captionError ? { captionError } : {})
         });
     } catch (error) {
         console.error('Image upload error:', error);
@@ -383,7 +483,7 @@ const generateCaption = async (req, res) => {
             return res.status(400).json({ error: 'Invalid image URL' });
         }
 
-        const imgResponse = await fetch(imageUrl);
+        const imgResponse = await fetch(imageUrl, { signal: AbortSignal.timeout(10000) });
         if (!imgResponse.ok) {
             return res.status(400).json({ error: 'Unable to fetch image from URL' });
         }
@@ -396,10 +496,15 @@ const generateCaption = async (req, res) => {
             .toBuffer();
 
         const caption = await generateCaptionWithFallback(geminiBuffer);
-        return res.status(200).json({ caption });
+        return res.status(200).json({ success: true, caption });
     } catch (error) {
         console.error('Generate caption error:', error);
-        return res.status(200).json({ caption: '' });
+        const isTokenOut = isQuotaOrTokenError(error);
+        return res.status(isTokenOut ? 429 : 502).json({
+            success: false,
+            message: 'Caption failed',
+            detail: isTokenOut ? 'There is no token' : 'Generation failed'
+        });
     }
 };
 
@@ -417,7 +522,9 @@ const deleteImage = async (req, res) => {
             return res.status(400).json({ error: 'Invalid publicId' });
         }
 
-        if (!isPendingUploadOwnedBy(req.id, publicId)) {
+        const isOwned = isPendingUploadOwnedBy(req.id, publicId) ||
+            Boolean(await PendingUploadModel.exists({ userId: req.id, publicId }));
+        if (!isOwned) {
             return res.status(403).json({ error: 'Unauthorized to delete this image' });
         }
 
@@ -428,6 +535,7 @@ const deleteImage = async (req, res) => {
 
         await destroyCloudinaryImage(publicId);
         untrackPendingUpload(req.id, publicId);
+        await PendingUploadModel.deleteOne({ publicId });
 
         return res.status(200).json({ success: true });
     } catch (error) {
@@ -440,6 +548,14 @@ const createPost = async (req, res) => {
     const isJson = Boolean(req.headers.accept?.includes('application/json') || req.is('application/json'));
     try {
         const content = req.body.content;
+        const autoCaption = req.body?.autoCaption === 'true' || req.body?.autoCaption === true;
+
+        if (autoCaption && (typeof content !== 'string' || !content.trim())) {
+            if (isJson) {
+                return res.status(400).json({ error: 'Caption is required when auto-caption is enabled' });
+            }
+            return res.status(400).send('Caption is required when auto-caption is enabled');
+        }
 
         // Validate post content
         if (
@@ -463,7 +579,9 @@ const createPost = async (req, res) => {
                     : res.status(400).send('Invalid publicId');
             }
 
-            if (!isPendingUploadOwnedBy(req.id, publicId)) {
+            const isOwned = isPendingUploadOwnedBy(req.id, publicId) ||
+                Boolean(await PendingUploadModel.exists({ userId: req.id, publicId }));
+            if (!isOwned) {
                 return isJson
                     ? res.status(403).json({ error: 'Unauthorized to use this image' })
                     : res.status(403).send('Unauthorized to use this image');
@@ -493,6 +611,7 @@ const createPost = async (req, res) => {
         }
 
         // Save post details in MongoDB
+        if (req.aborted || res.destroyed) return;
         const createdPost = await PostModel.create({
             content: content.trim(),
             username: [req.id],
@@ -506,6 +625,7 @@ const createPost = async (req, res) => {
 
         if (publicId) {
             untrackPendingUpload(req.id, publicId);
+            await PendingUploadModel.deleteOne({ publicId });
         }
 
         if (isJson) {
@@ -521,6 +641,19 @@ const createPost = async (req, res) => {
         return res.status(500).send('Unable to create post');
     }
 };
+
+function extractCloudinaryPublicId(imageUrl) {
+    if (!imageUrl || typeof imageUrl !== 'string') return null;
+
+    const cleanUrl = imageUrl.split('?')[0].split('#')[0].trim();
+    const marker = 'mini-project/posts/';
+    const idx = cleanUrl.indexOf(marker);
+    if (idx === -1) return null;
+
+    const afterMarker = cleanUrl.slice(idx);
+    const cleanId = afterMarker.replace(/\.[a-z0-9]+$/i, '');
+    return cleanId.startsWith(marker) && cleanId.length > marker.length ? cleanId : null;
+}
 
 const deletePost = async (req, res) => {
     const isJson = Boolean(req.headers.accept?.includes('application/json') || req.is('application/json'));
@@ -539,16 +672,20 @@ const deletePost = async (req, res) => {
                 : res.status(404).send('Post not found');
         }
 
-        const isOwner = Array.isArray(post.username) && post.username.some((ownerId) => String(ownerId) === String(req.id));
+        const isOwner =
+            (Array.isArray(post.username) && post.username.some((ownerId) => String(ownerId) === String(req.id))) ||
+            (post.user && String(post.user) === String(req.id));
         if (!isOwner) {
             return isJson
                 ? res.status(403).json({ error: 'Forbidden' })
                 : res.status(403).send('Forbidden');
         }
 
-        if (post.publicId) {
+        const targetPublicId = post.publicId || extractCloudinaryPublicId(post.imageUrl);
+        if (targetPublicId) {
             try {
-                await destroyCloudinaryImage(post.publicId);
+                await destroyCloudinaryImage(targetPublicId);
+                untrackPendingUpload(req.id, targetPublicId);
             } catch (cloudinaryErr) {
                 console.error('Cloudinary cleanup error during deletePost:', cloudinaryErr);
             }
@@ -573,6 +710,7 @@ const deletePost = async (req, res) => {
 module.exports = {
     getFeed,
     getCreatePostPage,
+    getPostPage: getCreatePostPage,
     uploadImage,
     uploadChunk,
     mergeAndUploadImage,
@@ -580,5 +718,6 @@ module.exports = {
     deleteImage,
     createPost,
     deletePost,
-    destroyCloudinaryImage
+    destroyCloudinaryImage,
+    extractCloudinaryPublicId
 };

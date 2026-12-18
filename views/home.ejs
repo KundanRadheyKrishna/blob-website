@@ -19,6 +19,8 @@
     <div class="ambient-glow w-96 h-96 bg-cyan-500 top-10 left-1/4"></div>
     <div class="ambient-glow w-96 h-96 bg-violet-600 top-1/2 right-10"></div>
 
+    <% const currentView = typeof activeView !== 'undefined' && activeView === 'my-posts' ? 'my-posts' : 'universe'; %>
+
     <!-- 3D Glass Navbar -->
     <header class="sticky top-0 z-40 flex h-16 items-center justify-between glass-nav px-6 lg:px-12">
 
@@ -31,9 +33,44 @@
             </span>
         </a>
 
+        <nav aria-label="Feed views" class="flex items-center gap-2">
+            <a href="/?view=universe"
+               data-view="universe"
+               class="nav-view-link rounded-lg px-3.5 py-1.5 text-sm font-medium border <%= currentView === 'universe' ? 'bg-[#4a0e1c] border-[#800020] text-white' : 'border-transparent text-zinc-400' %>">
+                Universe
+            </a>
+            <a href="/?view=my-posts"
+               data-view="my-posts"
+               class="nav-view-link rounded-lg px-3.5 py-1.5 text-sm font-medium border <%= currentView === 'my-posts' ? 'bg-[#4a0e1c] border-[#800020] text-white' : 'border-transparent text-zinc-400' %>">
+                My Posts
+            </a>
+        </nav>
+
         <div class="flex items-center gap-3">
 
             <% if (isLoggedIn) { %>
+                <% const accountUser = typeof currentUser !== 'undefined' && currentUser ? currentUser : null; %>
+                <% const accountInitial = (accountUser?.username || 'U')[0].toUpperCase(); %>
+                <% const hasAvatar = Boolean(accountUser?.profileImage); %>
+
+                <% if (accountUser) { %>
+                    <button
+                        type="button"
+                        id="account-toggle-btn"
+                        aria-expanded="false"
+                        aria-controls="account-modal"
+                        class="flex items-center gap-2 rounded-lg border border-zinc-800 bg-[#141414] px-3 py-1.5 text-sm font-medium text-zinc-200 cursor-pointer">
+                        <span class="relative flex h-6 w-6 shrink-0 items-center justify-center overflow-hidden rounded-full border border-[#4a0e1c] bg-[#0a0a0a] text-xs font-semibold text-white">
+                            <img
+                                id="navbar-avatar-img"
+                                src="<%= hasAvatar ? accountUser.profileImage : '' %>"
+                                alt="Account avatar"
+                                class="h-full w-full object-cover<%= hasAvatar ? '' : ' hidden' %>">
+                            <span id="navbar-avatar-fallback" class="<%= hasAvatar ? 'hidden' : '' %>"><%= accountInitial %></span>
+                        </span>
+                        <span>Account</span>
+                    </button>
+                <% } %>
 
                 <!-- User logged in -->
                 <a href="/post" class="rounded-xl bg-linear-to-r from-cyan-500 to-blue-600 px-4 py-2 font-medium text-white shadow-lg shadow-cyan-500/25 hover:shadow-cyan-500/40 hover:scale-[1.02] active:scale-[0.98] transition">
@@ -71,82 +108,197 @@
             <h1 class="text-xl font-bold tracking-wide text-slate-200">
                 Live Community Feed
             </h1>
+            <% const initialCount = currentView === 'my-posts' ? myPosts.length : allPosts.length; %>
             <span id="post-count-badge" class="text-xs font-semibold px-3 py-1 rounded-full bg-cyan-500/10 text-cyan-400 border border-cyan-500/20">
-                <%= posts.length %> <%= posts.length === 1 ? 'post' : 'posts' %>
+                <%= initialCount %> <%= initialCount === 1 ? 'post' : 'posts' %>
             </span>
         </div>
 
-        <!-- All Posts: Visible to everyone -->
-        <section class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 perspective-1500">
-            <% posts.forEach(post => { %>
+        <% const renderPostCard = (post) => { %>
+            <article
+                data-post-id="<%= post._id %>"
+                data-tilt
+                data-tilt-max="7"
+                class="post-card glass-panel rounded-2xl overflow-hidden preserve-3d flex flex-col justify-between">
 
-                <article
-                    data-post-id="<%= post._id %>"
-                    data-tilt
-                    data-tilt-max="7"
-                    class="post-card glass-panel rounded-2xl overflow-hidden preserve-3d flex flex-col justify-between">
-
-                    <div>
-                        <!-- Author Header -->
-                        <div class="p-4 flex items-center gap-3 border-b border-white/5 layer-depth-1">
-                            <div class="h-10 w-10 rounded-full bg-linear-to-tr from-cyan-500/20 to-violet-500/20 border border-cyan-500/30 flex items-center justify-center font-bold text-cyan-400 text-sm">
-                                <%= (post.username?.[0]?.username || 'U')[0].toUpperCase() %>
-                            </div>
-                            <div>
-                                <h2 class="font-bold text-slate-100 text-sm leading-tight">
-                                    <%= post.username?.[0]?.username || 'Unknown User' %>
-                                </h2>
-                                <span class="text-[11px] text-slate-400">Community Member</span>
-                            </div>
+                <div>
+                    <!-- Author Header -->
+                    <div class="p-4 flex items-center gap-3 border-b border-white/5 layer-depth-1">
+                        <div class="h-10 w-10 rounded-full bg-linear-to-tr from-cyan-500/20 to-violet-500/20 border border-cyan-500/30 flex items-center justify-center font-bold text-cyan-400 text-sm">
+                            <%= (post.username?.[0]?.username || 'U')[0].toUpperCase() %>
                         </div>
-
-                        <!-- Written Post -->
-                        <div class="p-4 layer-depth-2">
-                            <p class="text-sm text-slate-300 leading-relaxed whitespace-pre-wrap">
-                                <%= post.content %>
-                            </p>
+                        <div>
+                            <h2 class="font-bold text-slate-100 text-sm leading-tight">
+                                <%= post.username?.[0]?.username || 'Unknown User' %>
+                            </h2>
+                            <span class="text-[11px] text-slate-400">Community Member</span>
                         </div>
                     </div>
 
-                    <div>
-                        <!-- Image Section -->
-                        <% if (post.imageUrl) { %>
-                            <div class="px-4 pb-2 layer-depth-2">
-                                <div class="overflow-hidden rounded-xl border border-white/10 bg-black aspect-[4/3] max-h-[460px] w-full flex items-center justify-center">
-                                    <img src="<%= post.imageUrl %>" alt="Post image" width="600" height="450"
-                                        class="aspect-[4/3] max-h-[460px] w-full object-contain bg-black rounded-xl hover:scale-105 transition duration-500" loading="lazy">
-                                </div>
-                            </div>
-                        <% } %>
+                    <!-- Written Post -->
+                    <div class="p-4 layer-depth-2">
+                        <p class="text-sm text-slate-300 leading-relaxed whitespace-pre-wrap">
+                            <%= post.content %>
+                        </p>
+                    </div>
+                </div>
 
-                        <!-- Like & Delete Buttons -->
-                        <div class="flex items-center justify-between p-4 border-t border-white/5 layer-depth-3">
-                            <button type="button" class="flex items-center gap-1.5 text-xs font-semibold text-cyan-400 hover:text-cyan-300 transition group">
-                                <span class="group-hover:scale-125 transition duration-200">♥</span>
-                                <span>Like</span>
+                <div>
+                    <!-- Image Section -->
+                    <% if (post.imageUrl) { %>
+                        <div class="px-4 pb-2 layer-depth-2">
+                            <div class="overflow-hidden rounded-xl border border-white/10 bg-black aspect-[4/3] max-h-[460px] w-full flex items-center justify-center">
+                                <img src="<%= post.imageUrl %>" alt="Post image" width="600" height="450"
+                                    class="aspect-[4/3] max-h-[460px] w-full object-contain bg-black rounded-xl hover:scale-105 transition duration-500" loading="lazy">
+                            </div>
+                        </div>
+                    <% } %>
+
+                    <!-- Like & Delete Buttons -->
+                    <div class="flex items-center justify-between p-4 border-t border-white/5 layer-depth-3">
+                        <button type="button" class="flex items-center gap-1.5 text-xs font-semibold text-cyan-400 hover:text-cyan-300 transition group">
+                            <span class="group-hover:scale-125 transition duration-200">♥</span>
+                            <span>Like</span>
+                        </button>
+
+                        <% const isAuthor = currentUserId && Array.isArray(post.username) && post.username.some(u => String(u._id || u) === currentUserId); %>
+                        <% if (isAuthor) { %>
+                            <button type="button" data-delete-post="<%= post._id %>"
+                                class="delete-post-btn text-xs font-semibold text-rose-400 hover:text-rose-300 transition cursor-pointer">
+                                Delete
                             </button>
-
-                            <% const isAuthor = currentUserId && Array.isArray(post.username) && post.username.some(u => String(u._id || u) === currentUserId); %>
-                            <% if (isAuthor) { %>
-                                <button type="button" data-delete-post="<%= post._id %>"
-                                    class="delete-post-btn text-xs font-semibold text-rose-400 hover:text-rose-300 transition cursor-pointer">
-                                    Delete
-                                </button>
-                            <% } %>
-                        </div>
+                        <% } %>
                     </div>
+                </div>
 
-                </article>
+            </article>
+        <% }; %>
 
-            <% }) %>
+        <!-- Section 1: Your Posts -->
+        <section id="my-posts-section" class="mb-10<%= currentView === 'my-posts' ? '' : ' hidden' %>">
+            <h2 class="mb-4 text-lg font-bold tracking-wide text-slate-200">Your Posts</h2>
+            <p id="my-posts-empty" class="text-sm text-slate-400<%= myPosts.length === 0 ? '' : ' hidden' %>">You haven't created any posts yet.</p>
+            <% if (myPosts.length > 0) { %>
+                <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 perspective-1500">
+                    <% myPosts.forEach(post => { %>
+                        <% renderPostCard(post); %>
+                    <% }) %>
+                </div>
+            <% } %>
+        </section>
 
+        <!-- Section 2: All Posts -->
+        <section id="all-posts-section" class="<%= currentView === 'my-posts' ? 'hidden' : '' %>">
+            <h2 class="mb-4 text-lg font-bold tracking-wide text-slate-200">All Posts</h2>
+            <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 perspective-1500">
+                <% allPosts.forEach(post => { %>
+                    <% renderPostCard(post); %>
+                <% }) %>
+            </div>
         </section>
 
     </main>
 
+    <% if (isLoggedIn && typeof currentUser !== 'undefined' && currentUser) { %>
+        <% const modalInitial = (currentUser.username || 'U')[0].toUpperCase(); %>
+        <% const modalHasAvatar = Boolean(currentUser.profileImage); %>
+        <div id="account-modal" class="fixed inset-0 z-50 hidden flex items-center justify-center bg-black/75 p-4" role="dialog" aria-modal="true" aria-labelledby="account-modal-title">
+            <div class="w-full max-w-sm rounded-xl border border-[#4a0e1c] bg-[#0a0a0a] p-6 text-zinc-100">
+                <div class="mb-5 flex items-center justify-between border-b border-zinc-800 pb-3">
+                    <h2 id="account-modal-title" class="text-base font-semibold text-white">Account</h2>
+                    <button type="button" id="account-close-btn" class="rounded border border-zinc-800 bg-[#141414] px-2.5 py-1 text-xs text-zinc-300 cursor-pointer">
+                        Close
+                    </button>
+                </div>
+
+                <div class="flex flex-col items-center gap-4">
+                    <div class="flex h-20 w-20 items-center justify-center overflow-hidden rounded-full border border-[#4a0e1c] bg-[#141414] text-2xl font-bold text-white">
+                        <img
+                            id="modal-avatar-img"
+                            src="<%= modalHasAvatar ? currentUser.profileImage : '' %>"
+                            alt="Profile image"
+                            class="h-full w-full object-cover<%= modalHasAvatar ? '' : ' hidden' %>">
+                        <span id="modal-avatar-fallback" class="<%= modalHasAvatar ? 'hidden' : '' %>"><%= modalInitial %></span>
+                    </div>
+
+                    <label for="avatar-file-input" id="avatar-upload-label" class="rounded-lg border border-[#800020] bg-[#4a0e1c] px-3.5 py-1.5 text-xs font-medium text-white cursor-pointer">
+                        Change Photo
+                    </label>
+                    <input
+                        id="avatar-file-input"
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp,image/gif"
+                        class="hidden">
+
+                    <p id="avatar-upload-error" class="hidden text-center text-xs text-rose-400"></p>
+                </div>
+
+                <div class="mt-5 space-y-3 border-t border-zinc-800 pt-4">
+                    <div class="rounded-lg border border-zinc-800 bg-[#141414] px-3.5 py-2.5">
+                        <div class="text-[11px] uppercase tracking-wider text-zinc-400">Name</div>
+                        <div class="mt-0.5 text-sm font-medium text-white"><%= currentUser.username %></div>
+                    </div>
+                    <div class="rounded-lg border border-zinc-800 bg-[#141414] px-3.5 py-2.5">
+                        <div class="text-[11px] uppercase tracking-wider text-zinc-400">Email</div>
+                        <div class="mt-0.5 text-sm font-medium text-zinc-200 break-all"><%= currentUser.email %></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    <% } %>
+
     <script>
         document.addEventListener('DOMContentLoaded', () => {
             const countBadge = document.getElementById('post-count-badge');
+            const myPostsSection = document.getElementById('my-posts-section');
+            const allPostsSection = document.getElementById('all-posts-section');
+            const myPostsEmpty = document.getElementById('my-posts-empty');
+            const navLinks = document.querySelectorAll('.nav-view-link[data-view]');
+
+            const ACTIVE_CLASSES = ['bg-[#4a0e1c]', 'border-[#800020]', 'text-white'];
+            const INACTIVE_CLASSES = ['border-transparent', 'text-zinc-400'];
+
+            function getActiveView() {
+                return myPostsSection && !myPostsSection.classList.contains('hidden') ? 'my-posts' : 'universe';
+            }
+
+            function updatePostCountBadge(view) {
+                if (!countBadge) return;
+                const activeSection = view === 'my-posts' ? myPostsSection : allPostsSection;
+                const remaining = activeSection ? activeSection.querySelectorAll('article[data-post-id]').length : 0;
+                countBadge.textContent = `${remaining} ${remaining === 1 ? 'post' : 'posts'}`;
+            }
+
+            function setActiveView(view, updateHistory = true) {
+                const targetView = view === 'my-posts' ? 'my-posts' : 'universe';
+                if (myPostsSection) {
+                    myPostsSection.classList.toggle('hidden', targetView !== 'my-posts');
+                }
+                if (allPostsSection) {
+                    allPostsSection.classList.toggle('hidden', targetView !== 'universe');
+                }
+
+                navLinks.forEach((link) => {
+                    const isMatch = link.getAttribute('data-view') === targetView;
+                    ACTIVE_CLASSES.forEach((cls) => link.classList.toggle(cls, isMatch));
+                    INACTIVE_CLASSES.forEach((cls) => link.classList.toggle(cls, !isMatch));
+                });
+
+                updatePostCountBadge(targetView);
+
+                if (updateHistory) {
+                    history.replaceState(null, '', `/?view=${targetView}`);
+                }
+            }
+
+            navLinks.forEach((link) => {
+                link.addEventListener('click', (e) => {
+                    const targetView = link.getAttribute('data-view');
+                    if (!targetView) return;
+                    e.preventDefault();
+                    setActiveView(targetView, true);
+                });
+            });
 
             document.addEventListener('click', async (e) => {
                 const btn = e.target.closest('.delete-post-btn');
@@ -170,21 +322,136 @@
                         throw new Error(data.error || 'Failed to delete post');
                     }
 
-                    const card = btn.closest('article[data-post-id]');
-                    if (card) {
-                        card.remove();
+                    document.querySelectorAll('article[data-post-id]').forEach((card) => {
+                        if (card.getAttribute('data-post-id') === postId) {
+                            card.remove();
+                        }
+                    });
+
+                    if (myPostsEmpty && myPostsSection) {
+                        const myRemaining = myPostsSection.querySelectorAll('article[data-post-id]').length;
+                        if (myRemaining === 0) {
+                            myPostsEmpty.classList.remove('hidden');
+                        }
                     }
 
-                    if (countBadge) {
-                        const remaining = document.querySelectorAll('article[data-post-id]').length;
-                        countBadge.textContent = `${remaining} ${remaining === 1 ? 'post' : 'posts'}`;
-                    }
+                    updatePostCountBadge(getActiveView());
                 } catch (err) {
                     console.error('Delete post error:', err);
                     btn.disabled = false;
                     btn.textContent = originalText;
                 }
             });
+
+            const accountToggleBtn = document.getElementById('account-toggle-btn');
+            const accountModal = document.getElementById('account-modal');
+            const accountCloseBtn = document.getElementById('account-close-btn');
+            const avatarFileInput = document.getElementById('avatar-file-input');
+            const avatarUploadLabel = document.getElementById('avatar-upload-label');
+            const avatarUploadError = document.getElementById('avatar-upload-error');
+            const modalAvatarImg = document.getElementById('modal-avatar-img');
+            const modalAvatarFallback = document.getElementById('modal-avatar-fallback');
+            const navbarAvatarImg = document.getElementById('navbar-avatar-img');
+            const navbarAvatarFallback = document.getElementById('navbar-avatar-fallback');
+
+            const ALLOWED_AVATAR_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
+            const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
+
+            function setAccountModalOpen(isOpen) {
+                if (!accountModal || !accountToggleBtn) return;
+                accountModal.classList.toggle('hidden', !isOpen);
+                accountToggleBtn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+            }
+
+            if (accountToggleBtn && accountModal) {
+                accountToggleBtn.addEventListener('click', () => {
+                    const isHidden = accountModal.classList.contains('hidden');
+                    setAccountModalOpen(isHidden);
+                });
+
+                if (accountCloseBtn) {
+                    accountCloseBtn.addEventListener('click', () => setAccountModalOpen(false));
+                }
+
+                accountModal.addEventListener('click', (e) => {
+                    if (e.target === accountModal) {
+                        setAccountModalOpen(false);
+                    }
+                });
+            }
+
+            function showAvatarError(message) {
+                if (!avatarUploadError) return;
+                avatarUploadError.textContent = message;
+                avatarUploadError.classList.remove('hidden');
+            }
+
+            function clearAvatarError() {
+                if (!avatarUploadError) return;
+                avatarUploadError.textContent = '';
+                avatarUploadError.classList.add('hidden');
+            }
+
+            function applyAvatarUrl(url) {
+                [
+                    [modalAvatarImg, modalAvatarFallback],
+                    [navbarAvatarImg, navbarAvatarFallback]
+                ].forEach(([imgEl, fallbackEl]) => {
+                    if (!imgEl || !fallbackEl) return;
+                    imgEl.src = url;
+                    imgEl.classList.remove('hidden');
+                    fallbackEl.classList.add('hidden');
+                });
+            }
+
+            if (avatarFileInput) {
+                avatarFileInput.addEventListener('change', async () => {
+                    clearAvatarError();
+                    const file = avatarFileInput.files && avatarFileInput.files[0];
+                    if (!file) return;
+
+                    if (!ALLOWED_AVATAR_TYPES.includes(file.type)) {
+                        showAvatarError('Only JPG, PNG, WEBP, and GIF images are allowed.');
+                        avatarFileInput.value = '';
+                        return;
+                    }
+
+                    if (file.size > MAX_AVATAR_BYTES) {
+                        showAvatarError('Image must be 5 MB or smaller.');
+                        avatarFileInput.value = '';
+                        return;
+                    }
+
+                    const formData = new FormData();
+                    formData.append('avatar', file);
+
+                    const originalLabel = avatarUploadLabel ? avatarUploadLabel.textContent : 'Change Photo';
+                    avatarFileInput.disabled = true;
+                    if (avatarUploadLabel) {
+                        avatarUploadLabel.textContent = 'Uploading...';
+                    }
+
+                    try {
+                        const res = await fetch('/api/update-avatar', {
+                            method: 'POST',
+                            body: formData
+                        });
+                        const data = await res.json().catch(() => ({}));
+                        if (!res.ok || !data.success || !data.profileImage) {
+                            throw new Error(data.message || data.error || 'Failed to update profile image');
+                        }
+                        applyAvatarUrl(data.profileImage);
+                    } catch (err) {
+                        showAvatarError(err.message || 'Failed to update profile image');
+                    } finally {
+                        avatarFileInput.disabled = false;
+                        avatarFileInput.value = '';
+                        if (avatarUploadLabel) {
+                            avatarUploadLabel.textContent = originalLabel;
+                        }
+                    }
+                });
+            }
         });
     </script>
 

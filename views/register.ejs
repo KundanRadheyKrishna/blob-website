@@ -7,6 +7,7 @@
     <title>Create Account | Social</title>
     <link rel="stylesheet" href="/css/output.css">
     <link rel="stylesheet" href="/css/effects.css">
+    <link rel="stylesheet" href="/css/error-tv.css">
     <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/gsap.min.js" defer></script>
     <script src="/js/canvas-3d.js" defer></script>
     <script src="/js/tilt-3d.js" defer></script>
@@ -18,7 +19,7 @@
     <!-- Ambient Glow Orbs -->
     <div class="ambient-glow w-96 h-96 bg-violet-600 top-20 right-1/3"></div>
 
-    <form action="/register" method="post"
+    <form id="register-form" action="/register" method="post"
         data-tilt
         data-tilt-max="9"
         class="auth-card glass-panel w-full max-w-sm rounded-3xl p-8 preserve-3d">
@@ -63,6 +64,212 @@
             </a>
         </p>
     </form>
+
+    <section id="register-error-view" class="hidden flex flex-col items-center justify-center w-full max-w-lg text-center">
+        <!--
+         * From Uiverse.io by Praashoo7 - https://uiverse.io/Praashoo7/fat-horse-65
+         * MIT License, Copyright (c) Praashoo7 (Prashant)
+         -->
+        <div class="reg-tv-wrapper">
+            <div class="reg-tv-main">
+                <div class="reg-tv-antenna">
+                    <div class="reg-tv-antenna-shadow"></div>
+                    <div class="reg-tv-a1"></div>
+                    <div class="reg-tv-a1d"></div>
+                    <div class="reg-tv-a2"></div>
+                    <div class="reg-tv-a2d"></div>
+                </div>
+                <div class="reg-tv-body">
+                    <div class="reg-tv-curve-svg">
+                        <svg
+                            xml:space="preserve"
+                            viewBox="0 0 189.929 189.929"
+                            xmlns:xlink="http://www.w3.org/1999/xlink"
+                            xmlns="http://www.w3.org/2000/svg"
+                            version="1.1"
+                            class="w-full h-full"
+                        >
+                            <path
+                                d="M70.343,70.343c-30.554,30.553-44.806,72.7-39.102,115.635l-29.738,3.951C-5.442,137.659,11.917,86.34,49.129,49.13
+                                C86.34,11.918,137.664-5.445,189.928,1.502l-3.95,29.738C143.041,25.54,100.895,39.789,70.343,70.343z"
+                            ></path>
+                        </svg>
+                    </div>
+                    <div class="reg-tv-display">
+                        <div class="reg-tv-screen-out">
+                            <div class="reg-tv-screen-out1">
+                                <div class="reg-tv-screen">
+                                    <span class="reg-tv-status-text">REG FAILED</span>
+                                </div>
+                                <div class="reg-tv-screen-mobile">
+                                    <span class="reg-tv-status-text">REG FAILED</span>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="reg-tv-lines">
+                        <div class="reg-tv-line1"></div>
+                        <div class="reg-tv-line2"></div>
+                        <div class="reg-tv-line3"></div>
+                    </div>
+                    <div class="reg-tv-buttons">
+                        <div class="reg-tv-b1"><div></div></div>
+                        <div class="reg-tv-b2"></div>
+                        <div class="reg-tv-speakers">
+                            <div class="reg-tv-g1">
+                                <div class="reg-tv-g11"></div>
+                                <div class="reg-tv-g12"></div>
+                                <div class="reg-tv-g13"></div>
+                            </div>
+                            <div class="reg-tv-g"></div>
+                            <div class="reg-tv-g"></div>
+                        </div>
+                    </div>
+                </div>
+                <div class="reg-tv-bottom">
+                    <div class="reg-tv-base1"></div>
+                    <div class="reg-tv-base2"></div>
+                    <div class="reg-tv-base3"></div>
+                </div>
+            </div>
+            <div class="reg-tv-code" aria-hidden="true">
+                <div id="reg-tv-d1" class="reg-tv-code-1">E</div>
+                <div id="reg-tv-d2" class="reg-tv-code-2">R</div>
+                <div id="reg-tv-d3" class="reg-tv-code-3">R</div>
+            </div>
+        </div>
+
+        <div class="glass-panel mt-2 w-full max-w-md rounded-2xl border border-red-500/30 px-6 py-4">
+            <p id="register-error-text" class="text-base font-semibold text-red-300">
+                Registration failed.
+            </p>
+            <p class="mt-1.5 text-sm text-slate-400">
+                Returning to register in <span id="redirect-countdown" class="font-bold text-cyan-400">2</span>s...
+            </p>
+        </div>
+    </section>
+
+    <script>
+        (function () {
+            const form = document.getElementById('register-form');
+            const errorView = document.getElementById('register-error-view');
+            const errorText = document.getElementById('register-error-text');
+            const countdownEl = document.getElementById('redirect-countdown');
+            const d1 = document.getElementById('reg-tv-d1');
+            const d2 = document.getElementById('reg-tv-d2');
+            const d3 = document.getElementById('reg-tv-d3');
+            const statusLabels = document.querySelectorAll('.reg-tv-status-text');
+            let countdownTimer = null;
+
+            if (!form) return;
+
+            function resetRegisterView() {
+                if (countdownTimer) {
+                    clearInterval(countdownTimer);
+                    countdownTimer = null;
+                }
+                errorView.classList.add('hidden');
+                form.classList.remove('hidden');
+                countdownEl.textContent = '2';
+                const submitBtn = form.querySelector('button[type="submit"]');
+                if (submitBtn) submitBtn.disabled = false;
+            }
+
+            window.addEventListener('pageshow', resetRegisterView);
+
+            function getStatusBadge(statusCode) {
+                switch (statusCode) {
+                    case 409:
+                        return 'USER EXISTS';
+                    case 400:
+                        return 'BAD INPUT';
+                    case 429:
+                        return 'RATE LIMIT';
+                    case 500:
+                        return 'SERVER ERR';
+                    default:
+                        return 'REG FAILED';
+                }
+            }
+
+            function showErrorAndRedirect(codeStr, statusBadge, message) {
+                if (countdownTimer) {
+                    clearInterval(countdownTimer);
+                    countdownTimer = null;
+                }
+
+                const chars = (codeStr || 'ERR').padEnd(3, ' ').slice(0, 3);
+                d1.textContent = chars[0];
+                d2.textContent = chars[1];
+                d3.textContent = chars[2];
+                statusLabels.forEach((el) => {
+                    el.textContent = statusBadge;
+                });
+                errorText.textContent = message;
+
+                form.classList.add('hidden');
+                errorView.classList.remove('hidden');
+
+                let seconds = 2;
+                countdownEl.textContent = String(seconds);
+
+                countdownTimer = setInterval(() => {
+                    seconds -= 1;
+                    countdownEl.textContent = String(Math.max(0, seconds));
+                    if (seconds <= 0) {
+                        clearInterval(countdownTimer);
+                        countdownTimer = null;
+                        window.location.replace('/register');
+                    }
+                }, 1000);
+            }
+
+            form.addEventListener('submit', async (e) => {
+                e.preventDefault();
+
+                const submitBtn = form.querySelector('button[type="submit"]');
+                if (submitBtn) submitBtn.disabled = true;
+
+                const formData = new FormData(form);
+                const payload = {
+                    username: String(formData.get('username') || ''),
+                    email: String(formData.get('email') || ''),
+                    password: String(formData.get('password') || '')
+                };
+
+                try {
+                    const res = await fetch('/register', {
+                        method: 'POST',
+                        credentials: 'same-origin',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            'Accept': 'application/json'
+                        },
+                        body: JSON.stringify(payload)
+                    });
+
+                    if (res.ok) {
+                        window.location.replace('/');
+                        return;
+                    }
+
+                    let data = null;
+                    try {
+                        data = await res.json();
+                    } catch (_) {
+                        data = null;
+                    }
+
+                    const codeStr = res.status ? String(res.status) : 'ERR';
+                    const badge = getStatusBadge(res.status);
+                    const msg = (data && (data.message || data.error)) || 'Registration failed. Please try again.';
+                    showErrorAndRedirect(codeStr, badge, msg);
+                } catch (_) {
+                    showErrorAndRedirect('ERR', 'REG FAILED', 'Network error occurred. Please try again.');
+                }
+            });
+        })();
+    </script>
 
 </body>
 
